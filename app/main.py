@@ -8,6 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.auth import require_login, router as auth_router
 from app.participants_export import router as participants_export_router
+from app.analysis.diagnoses import DIAGNOSIS_COLUMNS, DIAGNOSIS_QUESTION, add_diagnosis_cells
+from app.analysis.drugs import get_drug_classifications
 from app.analysis.summary import get_participation_summary
 from app.analysis.locations import get_location_values
 from app.analysis.occupations import add_occupation_values, get_occupation_columns
@@ -354,6 +356,7 @@ def get_participants_table(db: Session = Depends(get_db)):
             question_by_id[q.canonical_id] = q
 
     grouped = {}
+    diagnosis_question_id = None
     ordered_questions = sorted(
         question_by_id.values(),
         key=lambda q: (
@@ -389,6 +392,8 @@ def get_participants_table(db: Session = Depends(get_db)):
             "question": q.question,
             "parent_question": q.parent_question,
         })
+        if q.code == DIAGNOSIS_QUESTION and questionnaire_number == 1:
+            diagnosis_question_id = q.canonical_id
     groups = list(grouped.values())
     demographic_columns = [
         column for group in groups if is_demographic(group["test"])
@@ -398,6 +403,13 @@ def get_participants_table(db: Session = Depends(get_db)):
     groups[:0] = [
         {"test": "Demographics", "columns": demographic_columns},
         {
+            "test": "Body mass index",
+            "columns": [
+                {"key": "bmi", "label": "BMI"},
+                {"key": "bmi_category", "label": "BMI category"},
+            ],
+        },
+        {
             "test": "Location",
             "columns": [
                 {"key": "location_district", "label": "District"},
@@ -406,6 +418,8 @@ def get_participants_table(db: Session = Depends(get_db)):
         },
         get_occupation_columns(),
     ]
+    if diagnosis_question_id is not None:
+        groups.append({"test": "Neurological diseases", "columns": DIAGNOSIS_COLUMNS})
 
     # Load column definitions for total and subscale scores.
     scoring_rules = db.scalars(
@@ -482,6 +496,8 @@ def get_participants_table(db: Session = Depends(get_db)):
         for group in groups:
             for col in group["columns"]:
                 row[col["key"]] = ""
+        row["bmi"] = participant.bmi
+        row["bmi_category"] = participant.bmi_category
         rows.append(row)
         by_participant_id[participant.id] = row
 
@@ -611,16 +627,29 @@ def get_participants_table(db: Session = Depends(get_db)):
             Response.id,
         )
     ).all()
+    drug_question_id = next(
+        (q.canonical_id for q in question_by_id.values()
+         if q.code == "DEMOG_HEALTH_19" and number_by_id.get(q.questionnaire_id) == 1),
+        None,
+    )
+    drug_answers = {}
     answer_labels = {}
+    shown_diagnosis_responses = {}
     for answer in answers:
         row = by_participant_id.get(answer.participant_id)
         key = f"canonical_{answer.canonical_id}"
         if row is None or key not in row:
             continue
+        if answer.canonical_id == drug_question_id and answer.value_text:
+            drug_answer = answer.value_text.strip()
+            if drug_answer:
+                drug_answers.setdefault(row["subject_id"], drug_answer)
         value = (answer.value_numeric if answer.value_numeric is not None
                  else answer.value_text)
         if value is not None and value != "" and row[key] == "":
             row[key] = value
+            if answer.canonical_id == diagnosis_question_id:
+                shown_diagnosis_responses[row["subject_id"]] = answer.id
             label = None
             if answer.gender_form == "male":
                 label = answer.text_male
@@ -649,6 +678,7 @@ def get_participants_table(db: Session = Depends(get_db)):
                 )
 
     occupation_comparisons = add_occupation_values(db, rows, questions, answer_labels)
+    add_diagnosis_cells(db, rows, shown_diagnosis_responses, answer_labels)
 
     score_interpretations = {}
     stored_scores = {
@@ -684,6 +714,7 @@ def get_participants_table(db: Session = Depends(get_db)):
         "groups": groups,
         "rows": rows,
         "answer_labels": answer_labels,
+        "drug_classifications": get_drug_classifications(db, drug_answers),
         "occupation_comparisons": occupation_comparisons,
         "score_interpretations": score_interpretations,
     }

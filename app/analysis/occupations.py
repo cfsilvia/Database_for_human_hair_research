@@ -4,13 +4,17 @@ import re
 
 from sqlalchemy import select
 
-from app.database.models import Occupation, OccupationOverride
+from app.database.models import Occupation, OccupationOverride, ParticipantOccupation
 
 
 SECOND_GROUP_BY_ANSWER = {
     "סטודנט": "Y24",
     "סטודנטית": "Y24",
 }
+OCCUPATION_FIELDS = (
+    "major_code", "major_group_he", "first_group_code", "first_group_he",
+    "second_group_code", "second_group_he",
+)
 
 
 def occupation_key(answer):
@@ -91,14 +95,10 @@ def get_occupation_columns():
 
 
 def get_occupation_values(db, occupation_answers):
-    fields = (
-        "major_code",
-        "major_group_he",
-        "first_group_code",
-        "first_group_he",
-        "second_group_code",
-        "second_group_he",
-    )
+    if not occupation_answers:
+        return {}
+
+    fields = OCCUPATION_FIELDS
     by_name = {}
     by_second_code = {}
 
@@ -161,12 +161,16 @@ def build_occupation_review(automatic, ai, saved_review):
     return "\n\n".join(text for text in (saved_review, comparison) if text)
 
 
-def add_occupation_values(db, rows, questions, answer_labels):
-    question_keys = {
-        f"canonical_{question.canonical_id}"
+def occupation_question_ids(questions):
+    return {
+        question.canonical_id
         for question in questions
         if occupation_key(question.question).strip("?؟ ") == "מהו העיסוק שלך"
     }
+
+
+def get_occupation_answers(rows, questions):
+    question_keys = {f"canonical_{qid}" for qid in occupation_question_ids(questions)}
     occupation_answers = {}
 
     for row in rows:
@@ -179,7 +183,30 @@ def add_occupation_values(db, rows, questions, answer_labels):
             next(iter(answers)) if len(answers) == 1 else None
         )
 
-    occupations = get_occupation_values(db, occupation_answers)
+    return occupation_answers
+
+
+def get_saved_occupation_values(db, occupation_answers):
+    saved = {
+        item.subject_id: item for item in db.scalars(
+            select(ParticipantOccupation).where(ParticipantOccupation.subject_id.in_(occupation_answers))
+        )
+    }
+    occupations = {}
+    pending = {}
+    for subject_id, answer in occupation_answers.items():
+        item = saved.get(subject_id)
+        if item is not None and item.occupation_answer == answer:
+            occupations[subject_id] = {field: getattr(item, field) for field in OCCUPATION_FIELDS}
+        else:
+            pending[subject_id] = answer
+    occupations.update(get_occupation_values(db, pending))
+    return occupations
+
+
+def add_occupation_values(db, rows, questions, answer_labels):
+    occupation_answers = get_occupation_answers(rows, questions)
+    occupations = get_saved_occupation_values(db, occupation_answers)
     overrides = {
         item.subject_id: item for item in db.scalars(
             select(OccupationOverride).where(OccupationOverride.subject_id.in_(occupation_answers))

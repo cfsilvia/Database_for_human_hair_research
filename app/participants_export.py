@@ -101,12 +101,22 @@ def build_participants_workbook(table: ParticipantsTableExport) -> bytes:
             cell.fill = PatternFill("solid", fgColor="E8EEF2")
             cell.alignment = Alignment(wrap_text=True, vertical="top")
     sheet.row_dimensions[5].height = 90
-    for index in range(1, len(columns) + 1):
-        sheet.column_dimensions[get_column_letter(index)].width = 28 if index > 1 else 22
+    for index, column in enumerate(columns, start=1):
+        width = 28 if index > 1 else 22
+        if column.key.startswith("icd11_"):
+            longest_line = max(
+                (len(line) for row in table.rows
+                 for line in str(row.get(column.key) or "").splitlines()),
+                default=0,
+            )
+            width = min(255, max(width, longest_line * 1.3 + 3))
+        sheet.column_dimensions[get_column_letter(index)].width = width
 
     for row_index, row in enumerate(table.rows, start=6):
         for column_index, column in enumerate(columns, start=1):
             cell = write_cell(row_index, column_index, row.get(column.key))
+            if column.key.startswith(("atc_", "icd11_")):
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
             comparison = table.occupation_comparisons.get(str(row.get("subject_id")))
             if (comparison and column.key in comparison.different_columns
                     and column.key in comparison.automatic

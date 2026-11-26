@@ -24,6 +24,14 @@ const participantsConditionOptions = [
     ["less_than", "Less than"],
 ];
 const selectedParticipantColumns = new Set();
+let hiddenParticipantColumns = new Set();
+const drugColumns = [
+    { key: "atc_drug_names", label: "Drug names" },
+    { key: "atc_main_group", label: "ATC main group", codeLabel: "ATC main group code" },
+    { key: "atc_therapeutic_subgroup", label: "ATC therapeutic subgroup", codeLabel: "ATC therapeutic subgroup code" },
+    { key: "atc_chemical_subgroup", label: "ATC chemical subgroup", codeLabel: "ATC chemical subgroup code" },
+    { key: "atc_product_class", label: "ATC product class", codeLabel: "ATC product code" },
+];
 
 
 document.addEventListener(
@@ -128,7 +136,18 @@ async function loadParticipantsTable() {
             }
         }
 
-        const firstTests = ["Demographics", "Location", "Occupation", "trauma-checklist", "PCL"];
+        tableData.groups.push({ test: "Drugs", columns: drugColumns });
+        for (const row of tableData.rows) {
+            const medications = tableData.drug_classifications?.[String(row.subject_id)] || [];
+            for (const column of drugColumns) {
+                row[column.key] = formatDrugColumn(medications, column.key, "code");
+            }
+        }
+
+        const firstTests = [
+            "Demographics", "Body mass index", "Location", "Occupation", "Drugs",
+            "Neurological diseases", "trauma-checklist", "PCL",
+        ];
         tableData.groups = [
             ...firstTests.flatMap(test => tableData.groups.filter(group => group.test === test)),
             ...tableData.groups.filter(group => !firstTests.includes(group.test)),
@@ -242,7 +261,7 @@ function recordParticipantsView() {
     };
     if (participantsTableData) {
         current.testGroup = document.getElementById("testGroupFilter").value;
-        current.hiddenColumns = [...getHiddenColumnKeys()].sort();
+        current.hiddenColumns = [...hiddenParticipantColumns].sort();
         current.selectedColumns = [...selectedParticipantColumns].sort();
         current.sort = participantsTableSort;
         current.columnWidths = [...participantsColumnWidths].sort(([left], [right]) => left.localeCompare(right));
@@ -265,13 +284,10 @@ function restoreParticipantsView() {
     if (!participantsTableData) return;
 
     const testGroupFilter = document.getElementById("testGroupFilter");
-    testGroupFilter.value = view?.testGroup ?? "";
+    testGroupFilter.value = view?.testGroup === "ATC" ? "Drugs" : view?.testGroup ?? "";
     if (testGroupFilter.selectedIndex === -1) testGroupFilter.selectedIndex = 0;
 
-    const hiddenColumns = new Set(view?.hiddenColumns);
-    for (const checkbox of document.querySelectorAll("#hiddenColumnsFilter input[type='checkbox']")) {
-        checkbox.checked = !hiddenColumns.has(checkbox.value);
-    }
+    hiddenParticipantColumns = new Set(view?.hiddenColumns);
     selectedParticipantColumns.clear();
     for (const key of view?.selectedColumns ?? []) selectedParticipantColumns.add(key);
     participantsTableSort = view?.sort ?? null;
@@ -373,19 +389,23 @@ function populateColumnFilter(fixedColumns, groups) {
     }
 
     populateDisplayColumnControls(
-        fixedColumns,
         groups,
-        columns
+        columns.slice(1)
     );
 }
 
 
-function getTestFilterName(test) {
-    return ["trauma-checklist", "PCL"].includes(test) ? "trauma-checklist + PCL" : test;
+function isTraumaOrPcl(test) {
+    return test === "trauma-checklist" || test === "PCL";
 }
 
 
-function populateDisplayColumnControls(fixedColumns, groups, columns) {
+function getTestFilterName(test) {
+    return isTraumaOrPcl(test) ? "trauma-checklist + PCL" : test;
+}
+
+
+function populateDisplayColumnControls(groups, columns) {
 
     const testGroupFilter = document.getElementById(
         "testGroupFilter"
@@ -415,16 +435,6 @@ function populateDisplayColumnControls(fixedColumns, groups, columns) {
     }
 
     if (hiddenColumnsFilter) {
-        const hiddenValues = new Set(
-            Array.from(
-                hiddenColumnsFilter.querySelectorAll(
-                    "input[type='checkbox']:not(:checked)"
-                )
-            ).map(
-                checkbox => checkbox.value
-            )
-        );
-
         hiddenColumnsFilter.innerHTML = "";
 
         const search = document.createElement("input");
@@ -442,7 +452,7 @@ function populateDisplayColumnControls(fixedColumns, groups, columns) {
         hiddenColumnsFilter.appendChild(search);
 
         const help = document.createElement("p");
-        help.textContent = "Check columns to show them. Subject ID always stays visible.";
+        help.textContent = "Check columns, then click Show selected columns. Subject ID always stays visible.";
         hiddenColumnsFilter.appendChild(help);
 
         for (const group of groups || []) {
@@ -452,17 +462,9 @@ function populateDisplayColumnControls(fixedColumns, groups, columns) {
             button.textContent = `Hide questions: ${group.test}`;
 
             button.addEventListener("click", () => {
-                const questionKeys = new Set(
-                    group.columns
-                        .filter(column => column.key.startsWith("canonical_"))
-                        .map(column => column.key)
-                );
-
-                for (const checkbox of hiddenColumnsFilter.querySelectorAll(
-                    "input[type='checkbox']"
-                )) {
-                    if (questionKeys.has(checkbox.value)) {
-                        checkbox.checked = false;
+                for (const column of group.columns) {
+                    if (column.key.startsWith("canonical_")) {
+                        hiddenParticipantColumns.add(column.key);
                     }
                 }
 
@@ -485,11 +487,9 @@ function populateDisplayColumnControls(fixedColumns, groups, columns) {
             );
             checkbox.type = "checkbox";
             checkbox.value = column.key;
-            checkbox.checked = !hiddenValues.has(column.key);
-            checkbox.addEventListener(
-                "change",
-                saveParticipantsView
-            );
+            checkbox.addEventListener("change", () => {
+                setParticipantColumnsSelected([column.key], checkbox.checked);
+            });
 
             const text = document.createElement(
                 "span"
@@ -502,9 +502,15 @@ function populateDisplayColumnControls(fixedColumns, groups, columns) {
                 label
             );
         }
-
-        updateHiddenColumnsSummary();
     }
+}
+
+
+function formatDrugColumn(medications, key, field) {
+    if (key === "atc_drug_names") {
+        return medications.map(medication => medication.name ?? "unknown").join("\n");
+    }
+    return medications.map(medication => medication.atc[key][field] ?? "unknown").join("\n");
 }
 
 
@@ -518,6 +524,11 @@ function getDisplayedParticipantsRows(rows, groups) {
         const labels = participantsTableData.answer_labels?.[String(row.subject_id)];
         for (const group of groups) {
             for (const column of group.columns) {
+                if (column.codeLabel) {
+                    const medications = participantsTableData.drug_classifications?.[String(row.subject_id)] || [];
+                    displayedRow[column.key] = formatDrugColumn(medications, column.key, "label");
+                    continue;
+                }
                 const categories = getDemographicChart(column)?.categories;
                 let label = categories
                     ? categories[row[column.key]] : labels?.[column.key];
@@ -530,7 +541,8 @@ function getDisplayedParticipantsRows(rows, groups) {
                     label = wordingLabels[row[column.key]];
                 }
                 if ((typeof row[column.key] === "number" ||
-                     column.key.startsWith("occupation_")) &&
+                     column.key.startsWith("occupation_") ||
+                     column.key.startsWith("icd11_")) &&
                     typeof label === "string" && label.trim()) {
                     displayedRow[column.key] = label;
                 }
@@ -541,19 +553,43 @@ function getDisplayedParticipantsRows(rows, groups) {
 }
 
 
+function getQuestionAnswer(value) {
+    return typeof value === "string" ? value.trim() || null : value ?? null;
+}
+
+
+function compareQuestionAnswers(left, right) {
+    if (typeof left === "number" && typeof right === "number") return left - right;
+    if (typeof left === "number") return -1;
+    if (typeof right === "number") return 1;
+    return left.localeCompare(right, undefined, { numeric: true });
+}
+
+
 function sortParticipantsRows(rows, groups, fixedColumns = []) {
     if (!participantsTableSort) {
         return rows;
     }
 
     const { key, direction } = participantsTableSort;
-    if (!fixedColumns.some(column => column.key === key) &&
-        !groups.some(group => group.columns.some(column => column.key === key))) {
+    const group = groups.find(group => group.columns.some(column => column.key === key));
+    if (!group && !fixedColumns.some(column => column.key === key)) {
         participantsTableSort = null;
         return rows;
     }
 
+    const sortAnswers = group?.test === "Demographics" ||
+        (isTraumaOrPcl(group?.test) && !key.startsWith("score_"));
     return [...rows].sort((left, right) => {
+        if (sortAnswers) {
+            const leftAnswer = getQuestionAnswer(left[key]);
+            const rightAnswer = getQuestionAnswer(right[key]);
+            if (leftAnswer === null || rightAnswer === null) {
+                return Number(leftAnswer === null) - Number(rightAnswer === null);
+            }
+            const comparison = compareQuestionAnswers(leftAnswer, rightAnswer);
+            return direction === "descending" ? -comparison : comparison;
+        }
         if (["questionnaire_1_war", "questionnaire_2_war", "gave_hair"].includes(key)) {
             const comparison = String(left[key] ?? "").localeCompare(
                 String(right[key] ?? ""), "en", { numeric: true }
@@ -581,8 +617,6 @@ function applyParticipantsFilters() {
     if (!participantsTableData) {
         return;
     }
-
-    updateHiddenColumnsSummary();
 
     const filteredRows = participantsTableData.rows.filter(
         rowMatchesParticipantsFilters
@@ -743,15 +777,11 @@ function getParticipantsFilterDescription() {
         filters.push(`Show test: ${test}`);
     }
 
-    const hiddenColumns = document.getElementById("hiddenColumnsFilter");
-    if (hiddenColumns) {
-        const labels = Array.from(
-            hiddenColumns.querySelectorAll("input[type='checkbox']:not(:checked)")
-        ).map(checkbox => checkbox.parentElement.textContent.trim());
-
-        if (labels.length) {
-            filters.push(`Hidden columns: ${labels.join(", ")}`);
-        }
+    const hiddenLabels = participantsFilterColumns.slice(1)
+        .filter(column => hiddenParticipantColumns.has(column.key))
+        .map(column => column.label);
+    if (hiddenLabels.length) {
+        filters.push(`Hidden columns: ${hiddenLabels.join(", ")}`);
     }
 
     if (shouldHideEmptyColumns()) {
@@ -759,28 +789,6 @@ function getParticipantsFilterDescription() {
     }
 
     return filters.length ? filters.join("; ") : "None";
-}
-
-
-function getHiddenColumnKeys() {
-
-    const hiddenColumnsFilter = document.getElementById(
-        "hiddenColumnsFilter"
-    );
-
-    if (!hiddenColumnsFilter) {
-        return new Set();
-    }
-
-    return new Set(
-        Array.from(
-            hiddenColumnsFilter.querySelectorAll(
-                "input[type='checkbox']:not(:checked)"
-            )
-        ).map(
-            checkbox => checkbox.value
-        )
-    );
 }
 
 
@@ -804,12 +812,11 @@ function isColumnEmpty(columnKey, rows) {
 
 function getVisibleFixedColumns(fixedColumns, rows) {
 
-    const hiddenColumnKeys = getHiddenColumnKeys();
     const hideEmpty = shouldHideEmptyColumns();
 
     return (fixedColumns || []).filter(
         column => {
-            if (hiddenColumnKeys.has(column.key)) {
+            if (hiddenParticipantColumns.has(column.key)) {
                 return false;
             }
 
@@ -828,8 +835,8 @@ function getVisibleGroups(groups, rows) {
     const selectedGroup = getFilterValue(
         "testGroupFilter"
     );
-    const hiddenColumnKeys = getHiddenColumnKeys();
     const hideEmpty = shouldHideEmptyColumns();
+    const showLabels = document.getElementById("showAnswerLabels").checked;
     const visibleGroups = [];
 
     for (const group of groups || []) {
@@ -839,7 +846,7 @@ function getVisibleGroups(groups, rows) {
 
         const columns = group.columns.filter(
             column => {
-                if (hiddenColumnKeys.has(column.key)) {
+                if (hiddenParticipantColumns.has(column.key)) {
                     return false;
                 }
 
@@ -858,7 +865,9 @@ function getVisibleGroups(groups, rows) {
         visibleGroups.push(
             {
                 ...group,
-                columns: columns,
+                columns: columns.map(column =>
+                    column.codeLabel && !showLabels ? { ...column, label: column.codeLabel } : column
+                ),
             }
         );
     }
@@ -972,6 +981,14 @@ function updateSelectedColumnsButton() {
     for (const checkbox of document.querySelectorAll(".column-selection-checkbox")) {
         updateColumnSelectionState(checkbox, checkbox.columnKeys);
     }
+    const options = document.querySelectorAll("#hiddenColumnsFilter input[type='checkbox']");
+    for (const checkbox of options) {
+        checkbox.checked = selectedParticipantColumns.has(checkbox.value);
+    }
+    const count = selectedParticipantColumns.size;
+    document.getElementById("hiddenColumnsSummary").textContent = count
+        ? `${count} of ${options.length} columns selected`
+        : "No columns selected";
     updateColumnSelectionState(document.getElementById("selectAllScores"), getScoreColumnKeys());
 }
 
@@ -1021,9 +1038,9 @@ function appendColumnSelectionCheckbox(header, column, label, columns = [column]
 function showSelectedParticipantsColumns() {
     if (selectedParticipantColumns.size === 0) return;
 
-    for (const checkbox of document.querySelectorAll("#hiddenColumnsFilter input[type='checkbox']")) {
-        checkbox.checked = selectedParticipantColumns.has(checkbox.value);
-    }
+    hiddenParticipantColumns = new Set(participantsFilterColumns.slice(1)
+        .filter(column => !selectedParticipantColumns.has(column.key))
+        .map(column => column.key));
     saveParticipantsView();
 }
 
@@ -1031,13 +1048,10 @@ function showSelectedParticipantsColumns() {
 function showAllParticipantsColumns() {
 
     selectedParticipantColumns.clear();
-    updateSelectedColumnsButton();
+    hiddenParticipantColumns.clear();
 
     const testGroupFilter = document.getElementById(
         "testGroupFilter"
-    );
-    const hiddenColumnsFilter = document.getElementById(
-        "hiddenColumnsFilter"
     );
     const hideEmptyColumnsFilter = document.getElementById(
         "hideEmptyColumnsFilter"
@@ -1045,14 +1059,6 @@ function showAllParticipantsColumns() {
 
     if (testGroupFilter) {
         testGroupFilter.value = "";
-    }
-
-    if (hiddenColumnsFilter) {
-        for (const checkbox of hiddenColumnsFilter.querySelectorAll(
-            "input[type='checkbox']"
-        )) {
-            checkbox.checked = true;
-        }
     }
 
     if (hideEmptyColumnsFilter) {
@@ -1063,33 +1069,8 @@ function showAllParticipantsColumns() {
 }
 
 
-function updateHiddenColumnsSummary() {
-
-    const summary = document.getElementById(
-        "hiddenColumnsSummary"
-    );
-    const hiddenColumnsFilter = document.getElementById(
-        "hiddenColumnsFilter"
-    );
-
-    if (!summary || !hiddenColumnsFilter) {
-        return;
-    }
-
-    const hiddenCount = hiddenColumnsFilter.querySelectorAll(
-        "input[type='checkbox']:not(:checked)"
-    ).length;
-
-    if (hiddenCount === 0) {
-        summary.textContent = "All columns selected";
-    } else {
-        const total = hiddenColumnsFilter.querySelectorAll("input[type='checkbox']").length;
-        summary.textContent = `${total - hiddenCount} of ${total} columns selected`;
-    }
-}
-
-
-function getTestColorClass(groupIndex) {
+function getTestColorClass(groupIndex, test) {
+    if (test === "Body mass index") return "test-color-bmi";
     return `test-color-${(groupIndex % 8) + 1}`;
 }
 
@@ -1191,6 +1172,19 @@ function getScoreChartSlices(column, data, population = data) {
     if (getDemographicChart(column)) {
         return getDemographicChartSlices(column, data, population);
     }
+    if (column.answerDistribution) {
+        const counts = new Map();
+        let missing = 0;
+        for (const row of data.rows) {
+            const answer = getQuestionAnswer(row[column.key]);
+            if (answer === null) missing += 1;
+            else counts.set(answer, (counts.get(answer) || 0) + 1);
+        }
+        const slices = [...counts.keys()].sort(compareQuestionAnswers)
+            .map(answer => ({ label: String(answer), count: counts.get(answer) }));
+        if (missing) slices.push({ label: "Missing answer", count: missing });
+        return { total: data.rows.length, slices };
+    }
     const rows = data.rows;
     const categories = column.interpretation_ranges || [];
     const missingLabel = column.missing_score_label || "Missing score";
@@ -1236,7 +1230,8 @@ function showScoreChart(column, testName, opener) {
     document.getElementById("scoreChartTitle").textContent = demographic
         ? demographic.label : `${testName} — ${column.label}`;
     document.getElementById("scoreChartDescription").textContent =
-        demographic ? "Distribution of reported values among participants matching the applied table filters."
+        demographic || column.answerDistribution
+            ? "Distribution of reported values among participants matching the applied table filters."
             : column.description?.trim() || "No subscale description is available";
     const method = column.scoring_method === "average" ? "Average" : "Sum";
     const limits = column.min_score != null && column.max_score != null
@@ -1245,7 +1240,9 @@ function showScoreChart(column, testName, opener) {
         ? demographic.categories
             ? demographic.method || "1 = Male; 0 = Female. Missing values and unrecognized answers are counted separately."
             : `Unit: ${demographic.unit}. Interval width: 5 ${demographic.unit}; lower bound included, upper bound excluded. Missing or nonnumeric values are included in totals as Missing value.`
-        : `Calculation: ${method}.${limits}`;
+        : column.answerDistribution
+            ? "Blank responses are counted as Missing answer."
+            : `Calculation: ${method}.${limits}`;
     const rangeList = document.getElementById("scoreChartRanges");
     rangeList.replaceChildren();
     for (const range of ranges) {
@@ -1257,6 +1254,7 @@ function showScoreChart(column, testName, opener) {
     document.getElementById("scoreChartPopulation").textContent = total
         ? `${total} participants matching the applied table filters. `
             + (demographic ? "Grouped frequency bars show participant counts and percentages."
+                : column.answerDistribution ? "Frequency bars show participant counts and percentages."
                 : ranges.length ? "Pie chart grouped by cutoff / threshold categories."
                 : "Bar plot by exact score value. Bar length shows the number of participants; no cutoff / threshold categories are defined.")
         : "No participants match the applied table filters.";
@@ -1289,7 +1287,7 @@ function drawScoreChartGroup(container, column, data, title, population = data) 
     const { total, slices } = getScoreChartSlices(column, data, population);
     const ranges = column.interpretation_ranges || [];
     const missingLabel = getDemographicChart(column) ? "Missing value"
-        : column.missing_score_label || "Missing score";
+        : column.answerDistribution ? "Missing answer" : column.missing_score_label || "Missing score";
     const section = document.createElement("section");
     const heading = document.createElement("h3");
     heading.textContent = `${title} (${total})`;
@@ -1457,7 +1455,10 @@ function appendScoreSortButton(header, column, testName) {
             : "M8 20V4m-4 4 4-4 4 4M16 4v16m-4-4 4 4 4-4";
     button.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="${arrowPath}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const isTextColumn = ["questionnaire_1_war", "questionnaire_2_war", "gave_hair"].includes(column.key);
-    const sortOrder = isTextColumn
+    const sortOrder = testName === "Demographics" ||
+        (isTraumaOrPcl(testName) && !column.key.startsWith("score_"))
+        ? (nextDirection === "descending" ? "descending" : "ascending")
+        : isTextColumn
         ? (nextDirection === "descending" ? "Z to A" : "A to Z")
         : (nextDirection === "descending" ? "highest first" : "lowest first");
     button.setAttribute(
@@ -1534,6 +1535,23 @@ function applyOccupationComparison(cell, subjectId, columnKey) {
 }
 
 
+function appendDrugLines(cell, row, column) {
+    cell.classList.add("atc-cell");
+    const medications = participantsTableData.drug_classifications?.[String(row.subject_id)] || [];
+    const values = row[column.key].split("\n");
+    for (const [index, medication] of medications.entries()) {
+        const line = document.createElement("div");
+        line.textContent = values[index];
+        if (line.textContent === "unknown") {
+            line.classList.add("unknown-atc");
+        }
+        line.title = [medication.name, medication.atc[column.key]?.reason || values[index]]
+            .filter(Boolean).join("\n");
+        cell.appendChild(line);
+    }
+}
+
+
 function initializeParticipantsColumnWidths(table, resizing = false) {
     if (!table.offsetWidth) return;
 
@@ -1549,6 +1567,7 @@ function initializeParticipantsColumnWidths(table, resizing = false) {
         return width;
     });
 
+    participantsGroupHeaderObserver.observe(table.tHead.rows[0]);
     if (!resizing && !handles.some(handle => participantsColumnWidths.has(handle.dataset.columnKey))) {
         return;
     }
@@ -1561,7 +1580,6 @@ function initializeParticipantsColumnWidths(table, resizing = false) {
     document.getElementById("participantsTableColumns").replaceChildren(...columns);
     table.style.width = `${widths.reduce((total, width) => total + width, 0)}px`;
     table.classList.add("participants-columns-sized");
-    participantsGroupHeaderObserver.observe(table.tHead.rows[0]);
 }
 
 
@@ -1627,6 +1645,11 @@ function appendParticipantsColumnResizeHandle(header, key, label) {
 function drawParticipantsTable(fixedColumns, groups, rows) {
 
     fixedColumns = fixedColumns || [];
+    const bmiFormat = new Intl.NumberFormat("en", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+        useGrouping: false,
+    });
 
     const tableHead = document.getElementById(
         "participantsTableHead"
@@ -1692,6 +1715,12 @@ function drawParticipantsTable(fixedColumns, groups, rows) {
         groupHeader.textContent =
             group.test;
         groupHeader.title = group.test;
+        if (group.test === "Occupation") {
+            const legend = document.createElement("small");
+            legend.className = "occupation-comparison-legend";
+            legend.textContent = "Red cells mark differences between AI and automatic classifications.";
+            groupHeader.appendChild(legend);
+        }
         const testColumns = participantsTableData.groups
             .filter(testGroup => testGroup.test === group.test)
             .flatMap(testGroup => testGroup.columns);
@@ -1700,7 +1729,7 @@ function drawParticipantsTable(fixedColumns, groups, rows) {
             group.columns.length;
         groupHeader.classList.add(
             "test-group-header",
-            getTestColorClass(groupIndex)
+            getTestColorClass(groupIndex, group.test)
         );
         groupHeaderRow.appendChild(
             groupHeader
@@ -1716,7 +1745,7 @@ function drawParticipantsTable(fixedColumns, groups, rows) {
     const flatColumns = [];
 
     for (const [groupIndex, group] of groups.entries()) {
-        const colorClass = getTestColorClass(groupIndex);
+        const colorClass = getTestColorClass(groupIndex, group.test);
 
         for (const column of group.columns) {
 
@@ -1735,23 +1764,22 @@ function drawParticipantsTable(fixedColumns, groups, rows) {
                 codeHeader,
                 column
             );
-            if ((column.question || column.label || "").includes("איך נוח לך שהשאלון ינוסח")) {
-                appendScoreSortButton(codeHeader, column, group.test);
-            }
             if (column.key.startsWith("score_")) {
                 codeHeader.classList.add("score-column-header");
                 appendScoreSortButton(codeHeader, column, group.test);
                 appendScoreChartButton(codeHeader, column, group.test);
                 appendScoreCutoffButton(codeHeader, column, group.test);
+            } else if (isTraumaOrPcl(group.test)) {
+                appendScoreSortButton(codeHeader, column, group.test);
+                appendScoreChartButton(codeHeader, { ...column, answerDistribution: true }, group.test);
             } else if (
+                group.test === "Demographics" ||
                 ["location_district", "location_subdistrict"].includes(column.key) ||
                 column.key.startsWith("occupation_")
             ) {
                 appendScoreSortButton(codeHeader, column, group.test);
-            } else if (getDemographicChart(column)) {
-                if (getDemographicChart(column).categories) {
-                    appendScoreSortButton(codeHeader, column, group.test);
-                }
+            }
+            if (getDemographicChart(column)) {
                 appendScoreChartButton(codeHeader, column, group.test);
             }
             codeHeader.title =
@@ -1807,9 +1835,25 @@ function drawParticipantsTable(fixedColumns, groups, rows) {
 
             const cell =
                 document.createElement("td");
-            cell.textContent =
-                rowData[column.key] ?? "";
-            cell.title = cell.textContent;
+            if (column.codeLabel || column.key === "atc_drug_names") {
+                appendDrugLines(cell, rowData, column);
+            } else if (column.key.startsWith("icd11_")) {
+                const value = rowData[column.key] || "";
+                cell.classList.add("icd11-cell");
+                cell.title = value;
+                for (const text of value ? value.split("\n") : []) {
+                    const line = document.createElement("div");
+                    line.dir = "auto";
+                    line.textContent = text;
+                    cell.appendChild(line);
+                }
+            } else {
+                const value = rowData[column.key];
+                cell.textContent = column.key === "bmi" && typeof value === "number"
+                    ? bmiFormat.format(value)
+                    : value ?? "";
+                cell.title = cell.textContent;
+            }
             appendScoreInterpretation(cell, rowData, column);
             applyOccupationComparison(cell, rowData.subject_id, column.key);
             if (column.key === "occupation_review") {

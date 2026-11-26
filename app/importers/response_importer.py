@@ -1,6 +1,7 @@
 
 import re
 from collections import Counter, defaultdict
+from math import isfinite
 
 import pandas as pd
 from sqlalchemy import select
@@ -13,6 +14,9 @@ from app.database.models import (
     QuestionVariant,
     Response,
 )
+
+
+MEASUREMENT_CODES = {"DEMOG_HEALTH_09", "DEMOG_HEALTH_10"}
 
 
 # ============================================================
@@ -40,7 +44,7 @@ def extract_question_number(column_name):
     )
 
     if match:
-        return "Q" + value[1:]
+        return "Q" + value[1:].lower()
 
     return None
 
@@ -144,9 +148,13 @@ def add_response(
     session_id,
     question_variant_id,
     value,
+    *,
+    update_existing=False,
+    force_text=False,
 ):
 
-    if pd.isna(value):
+    missing = pd.isna(value)
+    if missing and not update_existing:
         return False
 
     existing = db.scalar(
@@ -156,17 +164,30 @@ def add_response(
         )
     )
 
-    # Never overwrite an existing response
-    if existing is not None:
+    if existing is not None and not update_existing:
+        return False
+    if existing is None and missing:
         return False
 
-    try:
-        value_numeric = float(value)
-        value_text = None
-
-    except (TypeError, ValueError):
-        value_numeric = None
+    value_numeric = None
+    value_text = None
+    if not missing and force_text:
         value_text = str(value)
+    elif not missing:
+        try:
+            value_numeric = float(str(value)) if update_existing else float(value)
+        except (TypeError, ValueError):
+            value_text = str(value)
+        else:
+            if update_existing and not isfinite(value_numeric):
+                value_numeric = None
+                value_text = str(value)
+
+    if existing is not None:
+        existing.value_numeric = value_numeric
+        existing.value_text = value_text
+        db.flush()
+        return False
 
     response = Response(
         session_id=session_id,
@@ -247,6 +268,9 @@ def import_responses(
     questionnaire_code: str,
     created_session_ids,
     subject_id_column: str = "subject id",
+    *,
+    update_measurements=False,
+    diagnosis_variant_ids=(),
 ):
 
     if created_session_ids is None:
@@ -255,6 +279,11 @@ def import_responses(
         )
 
     allowed_sessions = set(created_session_ids)
+    update_measurements = update_measurements and questionnaire_code == "first-questionnaire"
+    updatable_codes = MEASUREMENT_CODES if update_measurements else set()
+    diagnosis_variant_ids = (
+        set(diagnosis_variant_ids) if questionnaire_code == "first-questionnaire" else set()
+    )
 
     questionnaire = db.scalar(
         select(Questionnaire).where(
@@ -325,8 +354,8 @@ def import_responses(
             missing_session += 1
             continue
 
-        # Existing questionnaire sessions are not changed
-        if session.id not in allowed_sessions:
+        new_session = session.id in allowed_sessions
+        if not new_session and not (updatable_codes or diagnosis_variant_ids):
             skipped += 1
             continue
 
@@ -347,13 +376,19 @@ def import_responses(
             
             value = row[column]
 
-            if pd.isna(value):
-                continue
+            missing = pd.isna(value)
 
             candidates = question_mapping.get(
                 question_number,
                 [],
             )
+            if not new_session or missing:
+                candidates = [
+                    (variant, canonical) for variant, canonical in candidates
+                    if variant.id in diagnosis_variant_ids or canonical.code in updatable_codes
+                ]
+                if not candidates:
+                    continue
 
             # Question number absent from metadata
             if not candidates:
@@ -386,9 +421,10 @@ def import_responses(
 
             # Known question belonging to opposite gender
             if not matching:
-                opposite_gender[
-                    (question_number, gender_form)
-                ] += 1
+                if not missing:
+                    opposite_gender[
+                        (question_number, gender_form)
+                    ] += 1
                 continue
 
             # Do not guess between multiple mappings
@@ -413,6 +449,8 @@ def import_responses(
                 session_id=session.id,
                 question_variant_id=variant.id,
                 value=value,
+                update_existing=variant.id in diagnosis_variant_ids or canonical.code in updatable_codes,
+                force_text=variant.id in diagnosis_variant_ids,
             )
 
             if created:

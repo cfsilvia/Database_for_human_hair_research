@@ -6,9 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.analysis.occupations import (
     add_occupation_values, get_occupation_values, occupation_key,
-    occupation_answers_match, occupation_labels_equal,
+    get_saved_occupation_values, occupation_answers_match, occupation_labels_equal,
 )
-from app.database.models import Occupation, OccupationOverride, Participant
+from app.database.models import Occupation, OccupationOverride, Participant, ParticipantOccupation
 
 
 @pytest.fixture
@@ -17,6 +17,7 @@ def db():
     Occupation.__table__.create(engine)
     Participant.__table__.create(engine)
     OccupationOverride.__table__.create(engine)
+    ParticipantOccupation.__table__.create(engine)
 
     with Session(engine) as session:
         for code, name, major, first, second in (
@@ -129,6 +130,23 @@ def test_answer_comparison_preserves_punctuation():
     assert occupation_answers_match("  SOFTWARE\n developer ", "Software developer")
     assert not occupation_answers_match("A/B", "A B")
     assert not occupation_answers_match(None, "")
+
+
+def test_saved_classification_requires_the_current_answer(db):
+    db.add(Participant(subject_id=101))
+    db.flush()
+    db.add(ParticipantOccupation(
+        subject_id=101, occupation_answer="software developers",
+        **get_occupation_values(db, {101: "software developers"})[101],
+    ))
+    db.commit()
+
+    answers = {101: "software developers", 102: "army officer"}
+    assert get_saved_occupation_values(db, answers) == get_occupation_values(db, answers)
+    answers[101] = "army officer"
+    assert get_saved_occupation_values(db, answers)[101]["second_group_code"] == "011"
+    answers[101] = None
+    assert get_saved_occupation_values(db, answers)[101]["second_group_code"] == "Unknown"
 
 
 @pytest.mark.parametrize("answer,source", [

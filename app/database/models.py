@@ -2,11 +2,15 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     String,
@@ -208,6 +212,8 @@ class Participant(Base):
     )
 
     gave_hair: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bmi: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    bmi_category: Mapped[str | None] = mapped_column(Text, nullable=True)
 
    
 
@@ -326,7 +332,47 @@ class Response(Base):
         
     )
 
-# Map already-scored numeric values to Hebrew response labels.   
+class ICD11Group(Base):
+    __tablename__ = "icd11_groups"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    survey_terms: Mapped[list[str]] = mapped_column(JSON)
+
+
+class ICD11Diagnosis(Base):
+    __tablename__ = "icd11_diagnoses"
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+    group_id: Mapped[str] = mapped_column(ForeignKey("icd11_groups.id"))
+    title: Mapped[str] = mapped_column(Text)
+    wording_he: Mapped[str | None] = mapped_column(Text)
+    search_terms: Mapped[list[str]] = mapped_column(JSON)
+    abbreviations: Mapped[list[str]] = mapped_column(JSON)
+    survey_terms: Mapped[list[str]] = mapped_column(JSON)
+    review_terms: Mapped[list[str]] = mapped_column(JSON)
+
+    __table_args__ = (UniqueConstraint("group_id", "code"),)
+
+
+class ResponseDiagnosis(Base):
+    __tablename__ = "response_diagnoses"
+
+    response_id: Mapped[int] = mapped_column(ForeignKey("responses.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[str] = mapped_column(ForeignKey("icd11_groups.id"))
+    diagnosis_code: Mapped[str | None] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["group_id", "diagnosis_code"], ["icd11_diagnoses.group_id", "icd11_diagnoses.code"]
+        ),
+        CheckConstraint("position > 0"),
+    )
+
+
+# Map already-scored numeric values to Hebrew response labels.
 class ResponseValueLabel(Base):
     __tablename__ = "response_value_labels"
 
@@ -446,6 +492,23 @@ class Locality(Base):
     subdistrict_he: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (
+        UniqueConstraint("import_key", name="uq_alerts_import_key"),
+        Index("ix_alerts_locality_he_timestamp", "locality_he", "timestamp"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    alert_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False), nullable=False
+    )
+    locality_he: Mapped[str] = mapped_column(Text, nullable=False)
+    locality_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    import_key: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
 class Occupation(Base):
     __tablename__ = "occupations"
 
@@ -456,6 +519,40 @@ class Occupation(Base):
     first_group_code: Mapped[str] = mapped_column(String(10), nullable=False)
     first_group_he: Mapped[str] = mapped_column(Text, nullable=False)
     second_group_code: Mapped[str] = mapped_column(String(10), nullable=False)
+    second_group_he: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class Drug(Base):
+    __tablename__ = "drugs"
+
+    registration_number: Mapped[str] = mapped_column(Text, primary_key=True)
+    name_he: Mapped[str | None] = mapped_column(Text)
+    name_en: Mapped[str | None] = mapped_column(Text)
+    active_ingredients: Mapped[str | None] = mapped_column(Text)
+    atc_main_group_code: Mapped[str | None] = mapped_column(Text)
+    atc_main_group: Mapped[str | None] = mapped_column(Text)
+    atc_therapeutic_subgroup_code: Mapped[str | None] = mapped_column(Text)
+    atc_therapeutic_subgroup: Mapped[str | None] = mapped_column(Text)
+    atc_chemical_subgroup_code: Mapped[str | None] = mapped_column(Text)
+    atc_chemical_subgroup: Mapped[str | None] = mapped_column(Text)
+    atc_product_code: Mapped[str | None] = mapped_column(Text)
+    atc_product_class: Mapped[str | None] = mapped_column(Text)
+    atc_classification_status: Mapped[str | None] = mapped_column(Text)
+    candidate_atc_codes: Mapped[str | None] = mapped_column(Text)
+
+
+class ParticipantOccupation(Base):
+    __tablename__ = "participant_occupations"
+
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("participants.subject_id", ondelete="CASCADE"), primary_key=True,
+    )
+    occupation_answer: Mapped[str | None] = mapped_column(Text)
+    major_code: Mapped[str] = mapped_column(Text, nullable=False)
+    major_group_he: Mapped[str] = mapped_column(Text, nullable=False)
+    first_group_code: Mapped[str] = mapped_column(Text, nullable=False)
+    first_group_he: Mapped[str] = mapped_column(Text, nullable=False)
+    second_group_code: Mapped[str] = mapped_column(Text, nullable=False)
     second_group_he: Mapped[str] = mapped_column(Text, nullable=False)
 
 

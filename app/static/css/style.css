@@ -771,7 +771,7 @@ tbody tr:hover {
 
 
 .wide-table thead tr:nth-child(2) th {
-    top: 32px;
+    top: var(--participants-group-header-height, 32px);
 }
 
 
@@ -907,10 +907,6 @@ tbody tr:hover {
     text-overflow: ellipsis;
 }
 
-#participantsTable.participants-columns-sized thead tr:nth-child(2) th {
-    top: var(--participants-group-header-height, 32px);
-}
-
 #participantsTable.participants-columns-sized .score-chart-button {
     max-width: 100%;
 }
@@ -984,6 +980,7 @@ tbody tr:hover {
 .test-color-6 { background-color: #e7f7f7 !important; }
 .test-color-7 { background-color: #f5f0df !important; }
 .test-color-8 { background-color: #edf0ff !important; }
+.test-color-bmi { background-color: #fce5d6 !important; }
 
 
 .fixed-column-header {
@@ -1379,8 +1376,31 @@ td.participant-answer-cell.occupation-difference,
     color: #8b0000;
 }
 
+.occupation-comparison-legend {
+    display: block;
+    white-space: normal;
+    font-weight: normal;
+}
+
 .wide-table td.occupation-review {
     white-space: pre-line;
     min-width: 280px;
+}
+
+.wide-table td.atc-cell,
+.wide-table td.icd11-cell {
+    vertical-align: top;
+}
+
+.atc-cell > div,
+.icd11-cell > div {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.4;
+}
+
+.atc-cell .unknown-atc {
+    color: #c00000;
 }
 

@@ -182,7 +182,7 @@ def test_table_location_group_and_labels(answer, code, subdistrict, district_he,
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add_all([
-            Participant(id=1, subject_id=101),
+            Participant(id=1, subject_id=101, bmi=Decimal("24.99"), bmi_category="Normal weight"),
             Participant(id=2, subject_id=102),
             Questionnaire(id=1, code="first-questionnaire", name="First"),
             CanonicalQuestion(id=313, questionnaire_id=1, code="DEMOG_HEALTH_12",
@@ -197,15 +197,17 @@ def test_table_location_group_and_labels(answer, code, subdistrict, district_he,
         ])
         db.commit()
         table = get_participants_table(db)
-        groups = [group["test"] for group in table["groups"]]
-        assert groups[:3] == ["Demographics", "Location", "Occupation"]
-        assert [column["key"] for column in table["groups"][0]["columns"]] == [
-            "canonical_313",
-        ]
-        assert [column["key"] for column in table["groups"][1]["columns"]] == [
-            "location_district", "location_subdistrict",
+        assert [
+            (group["test"], [column["key"] for column in group["columns"]])
+            for group in table["groups"][:3]
+        ] == [
+            ("Demographics", ["canonical_313"]),
+            ("Body mass index", ["bmi", "bmi_category"]),
+            ("Location", ["location_district", "location_subdistrict"]),
         ]
         rows = {row["subject_id"]: row for row in table["rows"]}
+        assert (rows[101]["bmi"], rows[101]["bmi_category"]) == (Decimal("24.99"), "Normal weight")
+        assert (rows[102]["bmi"], rows[102]["bmi_category"]) == (None, None)
         assert rows[101]["location_district"] == code
         assert rows[101]["location_subdistrict"] == subdistrict
         assert rows[101]["canonical_313"] == answer
@@ -252,11 +254,11 @@ def test_table_occupation_columns_and_labels(gender, answer, expected):
         table = get_participants_table(db)
 
         groups = [group["test"] for group in table["groups"]]
-        assert groups[:3] == ["Demographics", "Location", "Occupation"]
+        assert groups[:4] == ["Demographics", "Body mass index", "Location", "Occupation"]
         assert [column["key"] for column in table["groups"][0]["columns"]] == [
             "canonical_303",
         ]
-        columns = table["groups"][2]["columns"]
+        columns = table["groups"][3]["columns"]
         assert [column["key"] for column in columns] == [
             "occupation_major", "occupation_first_group", "occupation_second_group",
             "occupation_source", "occupation_review",

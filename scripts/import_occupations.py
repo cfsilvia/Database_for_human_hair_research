@@ -9,6 +9,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.database.connection import SessionLocal
 from app.database.models import Occupation
+from scripts.refresh_occupation_classifications import refresh_occupation_classifications
 
 
 def read_occupations(file_path):
@@ -76,6 +77,10 @@ def import_occupations(file_path):
             db.add(Occupation(**record))
             existing_codes.add(code)
             inserted += 1
+
+        if inserted:
+            db.flush()
+            refresh_occupation_classifications(db)
 
     print(f"Imported {inserted} new occupations.")
 
